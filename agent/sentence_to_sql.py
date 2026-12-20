@@ -75,6 +75,7 @@ from intent_to_sql import NOTHING_TO_FILTER, Unsupported, build_sql  # noqa: E40
 from leader_words import fill as fill_leader_words  # noqa: E402 - sibling module
 from work_groups import fill as fill_work_groups  # noqa: E402 - sibling module
 from invented_names import fill as drop_invented_names  # noqa: E402 - sibling module
+from invented_years import fill as drop_invented_years  # noqa: E402 - sibling module
 from lost_names import fill as restore_lost_names  # noqa: E402 - sibling module
 from resolve_names import resolve as resolve_names  # noqa: E402 - sibling module
 #imported for compare_models.py and eval_stage1.py too, which take it from here
@@ -532,6 +533,15 @@ def stage1(args: argparse.Namespace, sentence: str) -> dict:
     if dropped:
         logger.info("stage1 intent (invented name dropped):\n%s", intent)
 
+    #The years of a "when" question's answer, put into its filter - 1887-1889
+    #for "When was the Eiffel Tower built?". invented_years has why.
+    intent, undated = drop_invented_years(intent, sentence)
+    for note in undated:
+        logger.info("stage1: %s", note)
+    if undated:
+        logger.info("stage1 intent (invented years dropped):\n%s", intent)
+    dropped = list(dropped) + list(undated)
+
     #The leader words the composer turns into a group, and the country after
     #them, when stage 1 left either field empty - leader_words has the
     #questions it dropped them from. Before the names are resolved: it tells
@@ -642,6 +652,24 @@ def _ask_stage2(get_client, prompt: str, frequency_penalty: float) -> dict:
         "seconds": time.perf_counter() - started,
         "error": None,
     }
+
+
+#What the extract was built to hold (description.txt, 5.1): measured on run7,
+#the "place" domain is 910 countries and states, and no building, city or
+#landmark class was ever selected.
+EXTRACT_HOLDS = ("The extract holds people, events, works of music, literature, art and "
+                 "science, and countries - not buildings, cities or other places.")
+
+
+def _named(intent: str):
+    """The name an intent filters on, without a leading article, or None."""
+    try:
+        name = (json.loads(intent).get("filters") or {}).get("name")
+    except (json.JSONDecodeError, TypeError, AttributeError):
+        return None
+    if not isinstance(name, str) or not name.strip():
+        return None
+    return re.sub(r"(?i)^(the|a|an)\s+", "", name.strip())
 
 
 def stage2_once(args: argparse.Namespace, intent: str, prompt2: str, get_client,
@@ -760,6 +788,13 @@ def stage2_once(args: argparse.Namespace, intent: str, prompt2: str, get_client,
             answer = ("No one in the extract is called "
                       + " or ".join(repr(name) for name in unplaced)
                       + ", so there is nothing to answer this against.")
+        elif not db_result["rows"] and _named(intent):
+            #the name is in the extract, just not as anything this question
+            #can be about - "the Eiffel Tower" is only a 1926 painting there,
+            #because buildings were never extracted. Say what the extract
+            #holds, so that "nothing matches" does not read as "never built".
+            answer = (f"Nothing in the extract called {_named(intent)!r} fits this question. "
+                      + EXTRACT_HOLDS)
         if answer:
             logger.info("%sanswer: %s", label, answer)
 
