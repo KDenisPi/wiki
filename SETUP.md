@@ -254,3 +254,33 @@ Only needed for a new extract. The full parse reads the 2 TB dump
 
   It reads `wiki_data/classes/` and `wiki_data/properties.json` by default
   (`--config-dir`, `--properties`).
+
+### run8: other names (aliases)
+
+run8 adds what run7 lacks: the names an item goes by besides its label
+(English, `mul` and Russian aliases), as the `aliases` table. "Symphony
+No. 3" is the label of Beethoven's third and of 40 other works; only the
+aliases say it is the Eroica. The agent uses the table when it is there -
+answers about one item add "also called ...", and a name matches an exact
+alias - and runs as before on a database without it.
+
+On the data computer (the one with the dump):
+
+1. Pull this repo and rebuild the parser: `cd build && ninja wpars`. The
+   preflight refuses a parser that writes no aliases.
+2. Use a Python with `duckdb==2.0.0` (the version the agent's container
+   reads with) as `PY`; the preflight refuses any other.
+3. `nohup ./rerun_extract.sh > ~/rerun8.log 2>&1 &` - writes
+   `wiki_data/run8/`, about 21 hours. `verify` at the end reports the alias
+   counts and whether Symphony No. 3 goes by Eroica.
+
+Then, on the agent's host:
+
+    ./sync_db.sh <user>@<data computer>:/home/denis/projects/wiki_data/run8/wiki.duckdb
+
+It copies the file (resumable), checks it with the container's own image,
+replaces the file the service reads (`wiki_data/run7/wiki.duckdb`, the path
+`start_all.sh` gives the container) keeping the old one as `.prev`,
+restarts `wiki-server` and asks a test question - rolling back if the
+service does not come up or the question fails. `./sync_db.sh --rollback`
+goes back by hand. `wiki_data/run7/SOURCE` says which build is live.
