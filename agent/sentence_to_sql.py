@@ -79,7 +79,7 @@ from invented_years import fill as drop_invented_years  # noqa: E402 - sibling m
 from lost_names import fill as restore_lost_names  # noqa: E402 - sibling module
 from resolve_names import resolve as resolve_names  # noqa: E402 - sibling module
 #imported for compare_models.py and eval_stage1.py too, which take it from here
-from wiki_db import connect_db  # noqa: E402,F401 - sibling module
+from wiki_db import connect_db, has_table  # noqa: E402,F401 - sibling module
 from model_retry import (  # noqa: E402 - sibling module
     DEFAULT_RETRY_PENALTY,
     was_cut_off,
@@ -319,13 +319,14 @@ def run_sql(db_path: str, sql: str, timeout: float) -> dict:
             "columns": columns, "rows": rows}
 
 
-def compose_sql(intent: str, limit: int):
+def compose_sql(intent: str, limit: int, aliases: bool = False):
     """Build the SQL from the intent directly, or explain why it can't be.
 
     Returns (sql, None) on success and (None, reason) otherwise, so the caller
-    can fall back to the model with the reason in the log."""
+    can fall back to the model with the reason in the log. `aliases` is
+    build_sql's: whether the database has the aliases table."""
     try:
-        return build_sql(json.loads(intent), limit=limit), None
+        return build_sql(json.loads(intent), limit=limit, aliases=aliases), None
     except json.JSONDecodeError as e:
         return None, f"stage 1 did not return JSON ({e})"
     except Unsupported as e:
@@ -729,7 +730,7 @@ def stage2_once(args: argparse.Namespace, intent: str, prompt2: str, get_client,
 
     gold, reason = (None, "not requested")
     if args.sql in ("composer", "both"):
-        gold, reason = compose_sql(intent, args.limit)
+        gold, reason = compose_sql(intent, args.limit, aliases=has_table(args.db, "aliases"))
         if gold is None and args.sql == "composer" and _compares_entities(intent):
             #no SQL at all rather than the model's: see _compares_entities.
             #Only in "composer" mode - "model" and "both" are asked for on

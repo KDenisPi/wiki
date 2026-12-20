@@ -52,7 +52,7 @@ import re
 #copy of the matching rules here would drift, and every drift is either a
 #rewrite of a name that needed none or a name left misspelled.
 from intent_to_sql import I_LABEL, _fuzzy_match, _title_match, _word_match
-from wiki_db import connect_db
+from wiki_db import connect_db, has_table
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +189,18 @@ def _best(con, where: str) -> tuple:
     return (row[0], row[1]) if row and row[0] else (None, 0)
 
 
-def _resolve_one(con, mention: str, how: str):
+def _aliased(con, mention: str):
+    """Sitelinks of the best known item that goes by `mention` exactly, as
+    one of its aliases - None when no item does."""
+    name = re.sub(r"(?i)^(the|a|an)\s+", "", mention.strip()) or mention
+    row = con.execute(
+        "SELECT max(coalesce(s.sitelinks, 0)), count(*) FROM aliases a"
+        " LEFT JOIN sites s ON s.qid = a.qid"
+        f" WHERE lower(a.alias) = {_quote(name.lower())}").fetchone()
+    return row[0] if row and row[1] else None
+
+
+def _resolve_one(con, mention: str, how: str, aliases: bool = False):
     """(name, note) for one mention: the name the extract knows, or None.
 
     None means no label in the extract is within a typo of this one, which is
@@ -207,6 +218,14 @@ def _resolve_one(con, mention: str, how: str):
         return renumbered, f"read {mention!r} as {renumbered!r}"
     if known >= BELIEVED:
         return mention, None
+    #"Eroica" labels a few cycling races and nothing well known; it is what
+    #Beethoven's Symphony No. 3 is called. A title the composer can find by
+    #alias is a name the extract has, kept as written - a near-spelling
+    #would answer about something else, and "no such name" would be untrue.
+    if aliases and how == BY_TITLE:
+        aliased = _aliased(con, mention)
+        if aliased is not None and aliased >= known:
+            return mention, None
 
     close, close_known = _best(con, _fuzzy_match(LABEL, mention))
     if close is None or close == spelled:
@@ -262,6 +281,8 @@ def resolve(intent_text: str, db_path: str) -> tuple:
         return intent_text, [], []
 
     notes, unplaced, seen = [], [], {}
+    #run8 on: a name may be one the item goes by rather than its label
+    aliases = has_table(db_path, "aliases")
 
     def place(mention, how):
         """The extract's spelling of one mention, resolved at most once."""
@@ -269,7 +290,7 @@ def resolve(intent_text: str, db_path: str) -> tuple:
             return mention
         key = (mention, how)
         if key not in seen:
-            found, note = _resolve_one(con, mention, how)
+            found, note = _resolve_one(con, mention, how, aliases)
             seen[key] = found
             if note:
                 notes.append(note)

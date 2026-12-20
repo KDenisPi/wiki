@@ -30,3 +30,27 @@ def connect_db(db_path: str):
     import duckdb
     return duckdb.connect(db_path, read_only=True,
                           config={"enable_external_access": False})
+
+
+_TABLES = {}
+
+
+def has_table(db_path: str, table: str) -> bool:
+    """Whether the database holds `table`, asked once per file and process.
+
+    For tables a later extract added: `aliases` arrives with run8, and the
+    code that reads it has to keep working on run7, which has none. A
+    database that cannot be opened has no tables - the query that follows
+    says why far better than this would.
+    """
+    if db_path not in _TABLES:
+        try:
+            con = connect_db(db_path)
+            try:
+                _TABLES[db_path] = {r[0] for r in con.execute(
+                    "SELECT table_name FROM duckdb_tables()").fetchall()}
+            finally:
+                con.close()
+        except Exception:                       # noqa: BLE001 - see docstring
+            return False
+    return table in _TABLES[db_path]

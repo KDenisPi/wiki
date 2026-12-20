@@ -1189,11 +1189,16 @@ def _related_conditions(target: str, related: dict) -> list:
     raise Unsupported(f"relation {relation!r}")
 
 
-def build_sql(intent: dict, limit: int = 200) -> str:
+def build_sql(intent: dict, limit: int = 200, aliases: bool = False) -> str:
     """Compose one DuckDB SELECT for a stage-1 intent.
 
     Raises Unsupported for shapes not covered, so the caller can fall back to
     the model instead of running a query that answers the wrong question.
+
+    `aliases`: the database has the aliases table (run8 on). A name then also
+    matches the names an item goes by, and a named item's answer carries them
+    in an `aka` column. Off, the SQL is what it always was - run7 has no such
+    table, and a query naming it fails.
     """
     if not isinstance(intent, dict):
         raise Unsupported("intent is not an object")
@@ -1297,8 +1302,15 @@ def build_sql(intent: dict, limit: int = 200) -> str:
         #does for a related mention (see _related_conditions); a title that
         #owns its article loses nothing, "Beatles" still finds "The Beatles".
         name = re.sub(r"(?i)^(the|a|an)\s+", "", str(filters["name"]).strip()) or filters["name"]
+        #A name the item goes by but is not labelled with: "the Eroica" is
+        #Beethoven's Symphony No. 3, labelled "Symphony No. 3" like 40 other
+        #items, and only its aliases say Eroica. Exact, not wildcarded - a
+        #painting titled "An Expression from Beethoven's Eroica" is not it.
+        aliased = (f"i.qid IN (SELECT qid FROM aliases WHERE lower(alias) = {_lit(name.lower())})"
+                   if aliases else None)
         where.append(f"({_title_match(I_LABEL, name)}"
-                     f" OR {_title_match('i.label_ru', name)})")
+                     f" OR {_title_match('i.label_ru', name)}"
+                     + (f" OR {aliased}" if aliased else "") + ")")
         #A name picks one entity out, and the words of a famous one are in
         #many titles: "World War II" matched 165 events - "Allies of World
         #War II", "Bombing of Hamburg in World War II" - and "When did World
@@ -1306,7 +1318,8 @@ def build_sql(intent: dict, limit: int = 200) -> str:
         #whole label, only such items are the answer; the wildcards stay for
         #a name no label holds whole ("Symphony 5", stored "Symphony No. 5").
         exact = (f"(lower(regexp_replace({I_LABEL}, '(?i)^(the|a|an)\\s+', ''))"
-                 f" = {_lit(name.lower())} OR lower(i.label_ru) = {_lit(name.lower())})")
+                 f" = {_lit(name.lower())} OR lower(i.label_ru) = {_lit(name.lower())}"
+                 + (f" OR {aliased}" if aliased else "") + ")")
         qualify = f"{exact} OR NOT bool_or({exact}) OVER ()"
 
     if filters.get("occupation"):
@@ -1526,6 +1539,16 @@ def build_sql(intent: dict, limit: int = 200) -> str:
     #Einstein". Listing questions stay in date order with notability as the
     #tie-break.
     select.append(f"{sitelinks} AS sitelinks")
+    #The other names of a named item, for the answer to say: "Symphony No. 3"
+    #alone does not tell a reader it is the Eroica. Only for a name - a
+    #listing of 200 would carry 200 lists - and shortest first, which puts
+    #the nickname ahead of "Symphony No. 3 in E-flat major, Op. 55".
+    if aliases and filters.get("name"):
+        select.append(
+            "(SELECT list(alias ORDER BY length(alias), alias)[1:3]"
+            " FROM (SELECT DISTINCT a.alias FROM aliases a WHERE a.qid = i.qid"
+            " AND a.lng IN ('en', 'mul')"
+            f" AND lower(a.alias) <> lower(coalesce({I_LABEL}, '')))) AS aka")
     lead = "sitelinks DESC NULLS LAST"
     order = lead if (filters.get("name") or not order) else f"{order}, {lead}"
 

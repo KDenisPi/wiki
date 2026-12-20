@@ -233,6 +233,12 @@ def _listing(columns, rows, limit=None) -> str:
     #a paragraph to search through, and two hundred names a wall. One stays a
     #sentence.
     if count == 1:
+        #the other names the one item goes by - "Symphony No. 3" is the
+        #label, the Eroica is what it is called. Only for one item: on a list
+        #they would bury the names the question asked for.
+        aka = rows[0][columns.index("aka")] if "aka" in columns else None
+        if aka:
+            shown[0] += ", also called " + _join([f'"{a}"' for a in aka])
         listed = f"{total} {noun}: {shown[0]}."
     else:
         listed = f"{total} {noun}:\n" + "\n".join(f"- {item}" for item in shown)
@@ -334,6 +340,15 @@ def _self_check() -> int:
           ("Symphony No. 3", 1803, 55), ("Symphony No. 4", 1806, 33)],
          "4 works:\n- Symphony No. 1 (1799)\n- Symphony No. 2 (1801)"
          "\n- Symphony No. 3 (1803)\n- Symphony No. 4 (1806)"),
+        #a named item's other names, from the aliases table (run8 on)
+        (["work", "year", "sitelinks", "aka"],
+         [("Symphony No. 3", 1803, 42, ["Eroica", "Eroica Symphony"])],
+         '1 work: Symphony No. 3 (1803), also called "Eroica" and "Eroica Symphony".'),
+        (["work", "year", "sitelinks", "aka"], [("Symphony No. 3", 1803, 42, None)],
+         "1 work: Symphony No. 3 (1803)."),
+        (["work", "year", "sitelinks", "aka"],
+         [("Symphony No. 3", 1803, 42, ["Eroica"]), ("Symphony No. 3", 1898, 9, ["Op. 9"])],
+         "2 works:\n- Symphony No. 3 (1803)\n- Symphony No. 3 (1898)"),
         (["person", "born", "died", "sitelinks"],
          [("Hermann Zoestius", 1420, 1480, 3)],
          "1 person: Hermann Zoestius (1420-1480)."),
