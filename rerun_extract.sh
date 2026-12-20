@@ -3,12 +3,38 @@
 # Rebuild the whole extract from the dump with the fixed parser, into a new
 # directory, leaving the current one untouched until the result is checked.
 #
-# Why re-read 2 TB at all: the attribute allowlist changed, and which
-# attributes are kept is decided while the dump is parsed, so a new property
-# cannot be backfilled from the CSVs of an earlier run.
+# Why re-read 2 TB at all: what the parser keeps is decided while the dump is
+# parsed, so nothing it threw away can be backfilled from an earlier run's CSVs.
 #
-# This run changes no property list at all. It re-reads the dump to keep two
-# qualifiers the parser has always thrown away: P580 "start time" and P582
+# run8 - this run - keeps the names an Item goes by besides its label: its
+# aliases, in English, "mul" and Russian, written to ItemAliases.csv and
+# loaded as the aliases table. "What is the name of Beethoven's Symphony
+# No. 3?" answered "Symphony No. 3", which is its label and the label of 40
+# other Items; that it is the Eroica is said only by its aliases, which no run
+# has read. With them the answer says "also called Eroica", and a question
+# that uses the nickname ("When was the Eroica written?", "the Moonlight
+# Sonata") finds the work. The agent reads the table only when it is there,
+# so run7 keeps working unchanged.
+#
+#   cpp/item_parser.h   parse_aliases(): aliases.en, aliases.mul and the
+#                       extra languages, one {item, lng, alias} row each, for
+#                       the Items written to ItemsExt.csv. Every other output
+#                       file is byte-for-byte what run7's parser writes - on
+#                       the two fixtures, which is all that was run before
+#                       the dump
+#   ItemAliases.csv     key;item;lng;alias - the key is item_n, never the name,
+#                       because a name can hold the ';' the file is split on
+#   load_duckdb.py      the aliases table (qid, lng, alias)
+#
+# Preflight runs the binary on cpp/testdata/alias_item.json and refuses a
+# parser that writes no aliases, and refuses a Python whose DuckDB is not 2.0:
+# the agent's container opens the database with 2.0.0 (SETUP.md, "DuckDB
+# version"), and a file written by another version may not open there.
+#
+# Copy the finished database to the agent's host with sync_db.sh.
+#
+# run7 changed no property list at all. It re-read the dump to keep two
+# qualifiers the parser had always thrown away: P580 "start time" and P582
 # "end time", on attribute claims.
 #
 # What that buys. Wikidata dates the STATEMENT, not the item. A reign is
@@ -107,14 +133,15 @@
 set -uo pipefail
 
 WIKI=${WIKI:-/home/denis/projects/wiki}
-OUT_DIR=${OUT_DIR:-/home/denis/projects/wiki_data/run7}
-OLD_DIR=${OLD_DIR:-/home/denis/projects/wiki_data/run6}
+OUT_DIR=${OUT_DIR:-/home/denis/projects/wiki_data/run8}
+OLD_DIR=${OLD_DIR:-/home/denis/projects/wiki_data/run7}
 DUMP=${DUMP:-/mnt/nfs/wiki/wikidata-20250922-all.json}
 PROPS=${PROPS:-/home/denis/projects/wiki_data/properties.json}
 CONFIG=${CONFIG:-/home/denis/projects/wiki_data/classes}
 WPARS=${WPARS:-$WIKI/build/wpars}
 PY=${PY:-/home/denis/projects/venv3.11/bin/python}
 FIXTURE=$WIKI/cpp/testdata/mul_label_item.json
+ALIAS_FIXTURE=$WIKI/cpp/testdata/alias_item.json
 NEED_GB=${NEED_GB:-40}
 
 step() { echo; echo "=== $(date '+%F %T')  $1"; }
@@ -125,11 +152,24 @@ preflight() {
 
     [ -x "$WPARS" ] || die "no parser binary at $WPARS (build it: cd $WIKI/build && ninja wpars)"
     [ -f "$FIXTURE" ] || die "no fixture at $FIXTURE"
+    [ -f "$ALIAS_FIXTURE" ] || die "no fixture at $ALIAS_FIXTURE"
     [ -f "$PROPS" ] || die "no properties file at $PROPS"
     for f in select_classes.csv date_properties.csv attribute_properties.csv; do
         [ -f "$CONFIG/$f" ] || die "no $CONFIG/$f"
     done
     [ -x "$PY" ] || die "no python at $PY"
+
+    # The agent's container opens the database with DuckDB 2.0.0. A file
+    # written by 1.x opens there; one written by a newer major or minor
+    # version may not, and finding out after 21 hours and a copy is too late.
+    local duckdb_version
+    duckdb_version=$("$PY" -c 'import duckdb; print(duckdb.__version__)' 2>/dev/null)
+    case "$duckdb_version" in
+        2.0.*) echo "  duckdb: $duckdb_version" ;;
+        "")    die "$PY cannot import duckdb (pip install duckdb==2.0.0)" ;;
+        *)     die "$PY has duckdb $duckdb_version; the agent reads the database with
+       2.0.0, so build it with the same: pip install duckdb==2.0.0" ;;
+    esac
 
     # the dump lives on an NFS mount that is automounted on first use, so this
     # doubles as waking it up
@@ -160,6 +200,27 @@ preflight() {
             die "the fixture produced no usable output (got: ${line:-<nothing>})" ;;
     esac
 
+    # Does this binary write aliases? Same fixture, with Q762's aliases put
+    # back and two names holding the CSV's ';' and '"'. A parser from before
+    # run8 writes no ItemAliases.csv, and the run would end without the one
+    # thing it is for.
+    probe=$(mktemp -d)
+    ( cd "$probe" && "$WPARS" "$ALIAS_FIXTURE" "$PROPS" run.pos \
+        --classes "$CONFIG/select_classes.csv" \
+        --dates   "$CONFIG/date_properties.csv" \
+        --attrs   "$CONFIG/attribute_properties.csv" --limit 5 >/dev/null 2>&1 )
+    local aliases
+    aliases=$(grep -c '^Q762_[0-9]*;Q762;' "$probe/ItemAliases.csv" 2>/dev/null)
+    local quoted
+    quoted=$(grep -c '^Q762_[0-9]*;Q762;en;"da Vinci; Leonardo"$' "$probe/ItemAliases.csv" 2>/dev/null)
+    rm -rf "$probe"
+    [ "${aliases:-0}" -eq 7 ] || die "the parser at $WPARS wrote ${aliases:-no} alias rows for the
+       fixture, 7 expected. A binary from before run8 writes none. Rebuild it:
+           cd $WIKI/build && ninja wpars"
+    [ "${quoted:-0}" -eq 1 ] || die "the parser wrote the fixture's aliases without quoting the ';' in
+       \"da Vinci; Leonardo\" - the loader would split that row"
+    echo "  parser: writes aliases (fixture ok, 7 rows)"
+
     if [ -d "$OUT_DIR" ]; then
         shopt -s nullglob
         local existing=("$OUT_DIR"/*.csv)
@@ -186,7 +247,7 @@ parse() {
     step "parse (~21 hours; resumable, progress in $OUT_DIR/run.log)"
     WPARS="$WPARS" DUMP="$DUMP" PROPS="$PROPS" CONFIG="$CONFIG" \
         "$WIKI/run_wpars.sh" "$OUT_DIR" || die "wpars stopped early - see $OUT_DIR/run.log"
-    for f in ItemsExt.csv ItemSites.csv Attributes.csv DataEvents.csv ItemClasses.csv; do
+    for f in ItemsExt.csv ItemSites.csv Attributes.csv DataEvents.csv ItemClasses.csv ItemAliases.csv; do
         [ -s "$OUT_DIR/$f" ] || die "no $f in $OUT_DIR"
     done
     wc -l "$OUT_DIR"/ItemsExt.csv
@@ -312,6 +373,26 @@ print(f"  P7937 rows                {forms:,}")
 print(f"  Beethoven symphonies      {symphonies} findable by kind"
       f"   {'OK' if symphonies >= 9 else 'LOW - expected 9'}")
 
+#what run8 is for: the names an item goes by. Q157489 is Beethoven's Symphony
+#No. 3, labelled like 40 others and known as the Eroica only by its aliases
+con = duckdb.connect(new, read_only=True)
+if "aliases" in {r[0] for r in con.execute("SELECT table_name FROM duckdb_tables()").fetchall()}:
+    by_lng = con.execute("SELECT lng, count(*), count(DISTINCT qid) FROM aliases"
+                         " GROUP BY 1 ORDER BY 2 DESC").fetchall()
+    total = sum(r[1] for r in by_lng)
+    print(f"  aliases                   {total:,}"
+          + "".join(f"   {lng} {n:,} on {q:,} items" for lng, n, q in by_lng))
+    eroica = con.execute("SELECT count(*) FROM aliases WHERE qid = 'Q157489'"
+                         " AND lower(alias) LIKE '%eroica%'").fetchone()[0]
+    print(f"  Symphony No. 3 (Q157489)  {eroica} alias(es) with Eroica"
+          f"   {'OK' if eroica else 'MISSING - aliases not read?'}")
+    found = con.execute("SELECT count(DISTINCT qid) FROM aliases"
+                        " WHERE lower(alias) = 'eroica'").fetchone()[0]
+    print(f"  items going by 'Eroica'   {found}")
+else:
+    print("  aliases                   NO TABLE - ItemAliases.csv missing or not loaded")
+con.close()
+
 old_counts = counts(old)
 if old_counts:
     (o_items, o_no_label, o_values), _, o_forms, o_symphonies, _, _, _, _ = old_counts
@@ -336,8 +417,8 @@ for qid, name in (("Q762", "Leonardo da Vinci"), ("Q76", "Barack Obama"),
 PYCODE
     echo
     echo "  Nothing points at the new database yet. When the numbers look right,"
-    echo "  switch the pipeline over by passing --db $OUT_DIR/wiki.duckdb, or by"
-    echo "  changing the default in agent/sentence_to_sql.py and agent/compare_models.py."
+    echo "  copy it to the agent's host and switch the service over - run there:"
+    echo "      ./sync_db.sh $(whoami)@$(hostname):$OUT_DIR/wiki.duckdb"
 }
 
 case "${1:-all}" in

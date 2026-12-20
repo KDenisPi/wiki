@@ -131,6 +131,7 @@ public:
     const std::string s_id = "id";
     const std::string s_label = "labels";
     const std::string s_descr = "descriptions";
+    const std::string s_aliases = "aliases";
     const std::string s_lng_en = "en";
     const std::string s_lng_mul = "mul";
     const std::string s_claims = "claims";
@@ -476,6 +477,55 @@ public:
         }
 
         return std::make_tuple(id, lng_info);
+    }
+
+    /**
+     * @brief The other names an Item goes by: its aliases in English, in
+     * "mul" and in each extra language, one row per name.
+     *
+     * The label is one name and often not the one people use. Beethoven's
+     * Symphony No. 3 (Q157489) is labelled "Symphony No. 3", like 40 other
+     * Items, and is asked about as the "Eroica", which only its aliases
+     * carry. "mul" is read for the reason parse_item reads it: Wikidata moved
+     * names that read the same in every language there.
+     *
+     * @param lngs the extra languages, as for parse_item
+     * @return {item, language, alias} for every alias, in the dump's order;
+     * empty if the Item has none
+     */
+    std::vector<data_value> parse_aliases(const std::string& item_id, const std::vector<std::string>& lngs = {}){
+        std::vector<data_value> result;
+
+        auto doc = get();
+        const auto aliases = doc->FindMember(s_aliases.c_str());
+        if(doc->MemberEnd() == aliases || !aliases->value.IsObject()){
+            return result;
+        }
+
+        std::vector<std::string> wanted = {s_lng_en, s_lng_mul};
+        wanted.insert(wanted.end(), lngs.begin(), lngs.end());
+
+        for(const auto& lng : wanted){
+            const auto list = aliases->value.FindMember(lng.c_str());
+            if(aliases->value.MemberEnd() == list || !list->value.IsArray()){
+                continue;
+            }
+            for(const auto& entry : list->value.GetArray()){
+                if(!entry.IsObject()){
+                    continue;
+                }
+                const auto value = entry.FindMember(s_value.c_str());
+                if(entry.MemberEnd() == value || !value->value.IsString()){
+                    continue;
+                }
+                const std::string alias(value->value.GetString());
+                if(!alias.empty()){
+                    result.push_back({item_id, lng, alias});
+                }
+            }
+        }
+
+        return result;
     }
 
     /**
@@ -829,6 +879,17 @@ public:
                             const auto sites = parse_sitelinks(get_sites());
                             if(!sites.empty()){
                                 _receiver->put_dictionary_value("ItemSites", item_id, sites);
+                            }
+
+                            //one row per name, keyed by item and running
+                            //number: an Item has several aliases in one
+                            //language. Not by the name itself - the key is
+                            //written unquoted, and a name can hold the ';'
+                            //the CSV is split on ("da Vinci; Leonardo")
+                            const auto aliases = parse_aliases(item_id, get_languages());
+                            for(size_t n = 0; n < aliases.size(); n++){
+                                _receiver->put_dictionary_value("ItemAliases",
+                                    item_id + "_" + std::to_string(n), aliases[n]);
                             }
 
                             for(const auto& p31_inst : matched){

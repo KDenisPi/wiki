@@ -14,6 +14,8 @@ Input (produced by wpars, plus resolve_values.py and build_class_closure.py):
     ItemsExt.csv     qid;label;description[;lng;label_lng;description_lng]
     Attributes.csv   key;property;value;item;starts;ends
     ItemClasses.csv  key;item;class
+    ItemSites.csv    qid;sitelinks;enwiki;ruwiki
+    ItemAliases.csv  key;item;lng;alias
     values.csv       qid;label;description
     select_classes.csv / date_properties.csv / attribute_properties.csv
     properties.json
@@ -192,7 +194,7 @@ def main():
                 {"qid": "VARCHAR", "label": "VARCHAR", "description": "VARCHAR",
                  "lng": "VARCHAR", "label_ru": "VARCHAR", "description_ru": "VARCHAR"})
         con.execute(f"CREATE OR REPLACE TABLE items AS {src}")
-        print(f"  items: {con.sql('SELECT count(*) FROM items').fetchone()[0]:,}")
+        print(f"  items: {con.execute('SELECT count(*) FROM items').fetchone()[0]:,}")
     else:
         print(f"  skip items: no {d('ItemsExt.csv')}")
 
@@ -209,7 +211,7 @@ def main():
                    nullif(qual_property, '0') AS qual_property,
                    nullif(qual_value, '0') AS qual_value
             FROM {src}""")
-        print(f"  events: {con.sql('SELECT count(*) FROM events').fetchone()[0]:,}")
+        print(f"  events: {con.execute('SELECT count(*) FROM events').fetchone()[0]:,}")
     else:
         print(f"  skip events: no {d('DataEvents.csv')}")
 
@@ -235,6 +237,13 @@ def main():
          # sitelinks ranks items by notability, the titles join to article text
          "SELECT qid, sitelinks, nullif(enwiki, '') AS enwiki,"
          " nullif(ruwiki, '') AS ruwiki FROM"),
+        #the other names an item goes by - "Eroica" is only an alias of
+        #Beethoven's Symphony No. 3, whose label it shares with 40 others.
+        #lng is en, mul or ru; written by wpars from run8 on, and a run
+        #without the file simply has no aliases table
+        ("aliases", d("ItemAliases.csv"),
+         {"key": "VARCHAR", "qid": "VARCHAR", "lng": "VARCHAR", "alias": "VARCHAR"},
+         "SELECT DISTINCT qid, lng, alias FROM"),
         ("classes", c("select_classes.csv"),
          {"qid": "VARCHAR", "label": "VARCHAR", "description": "VARCHAR", "domains": "VARCHAR"},
          "SELECT qid, label, description, domains FROM"),
@@ -250,7 +259,7 @@ def main():
             print(f"  skip {table}: no {path}")
             continue
         con.execute(f"CREATE OR REPLACE TABLE {table} AS {select} {csv(path, columns)}")
-        print(f"  {table}: {con.sql(f'SELECT count(*) FROM {table}').fetchone()[0]:,}")
+        print(f"  {table}: {con.execute(f'SELECT count(*) FROM {table}').fetchone()[0]:,}")
 
     load_properties(con, args.properties, c("date_properties.csv"), c("attribute_properties.csv"))
     backfill_labels(con)
