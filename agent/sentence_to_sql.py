@@ -937,7 +937,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="print the models the --url server has, and which this run would use, "
         "then exit without asking anything of them",
     )
-    parser.add_argument("--model-grammar", default="llama3.1:8b",
+    parser.add_argument("--model-grammar", default="llama3.1-16k:latest",
                         help="model for step 0, which fixes the question's grammar and typos "
                         "and does nothing else")
     parser.add_argument(
@@ -946,7 +946,10 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_false",
         help="skip step 0 and read the question exactly as it was typed",
     )
-    parser.add_argument("--model1", default="llama3.1:8b", help="model for stage 1 (sentence -> intent)")
+    #llama3.1-16k is llama3.1:8b's weights with num_ctx 16384 - the name AI_agents
+    #and OpenClaw ask for too. Ollama keeps one runner per weights file, so a
+    #second name for the same weights reloads that runner (~14s) at each switch.
+    parser.add_argument("--model1", default="llama3.1-16k:latest", help="model for stage 1 (sentence -> intent)")
     parser.add_argument("--model2",
                         default="/home/denis/projects/models/qwen2.5-coder-7b-instruct.Q4_K_M.gguf",
                         help="model for stage 2 (intent -> SQL). llama-server names a model by the "

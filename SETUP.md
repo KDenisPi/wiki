@@ -135,9 +135,14 @@ since 2026-11-12:
 
 | Stage | Option | Default server | Default model |
 |---|---|---|---|
-| step 0 grammar | `--url`, `--model-grammar` | Ollama `:11434` | `llama3.1:8b` |
-| stage 1 intent | `--url`, `--model1` | Ollama `:11434` | `llama3.1:8b` |
+| step 0 grammar | `--url`, `--model-grammar` | Ollama `:11434` | `llama3.1-16k:latest` |
+| stage 1 intent | `--url`, `--model1` | Ollama `:11434` | `llama3.1-16k:latest` |
 | stage 2 SQL | `--url2`, `--model2` | llama-server `:1235` | `/home/denis/projects/models/qwen2.5-coder-7b-instruct.Q4_K_M.gguf` |
+
+`llama3.1-16k:latest` is `llama3.1:8b` with `num_ctx 16384`, and the name
+AI_agents and OpenClaw use. Ollama keeps one runner per weights file, so
+asking for `llama3.1:8b` as well reloads that runner (~14s) each time the
+caller switches - keep to the one name.
 
 llama-server names a model by the `.gguf` path it was started with, so
 `--model2` is a path on the **server**, not on this machine. Under Ollama the

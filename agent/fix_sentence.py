@@ -256,7 +256,7 @@ def _self_check(url: str, model: str, context: str) -> int:
 
 if __name__ == "__main__":
     import sys
-    url, model = "http://192.168.1.57:11434", "llama3.1:8b"
+    url, model = "http://192.168.1.57:11434", "llama3.1-16k:latest"
     context = "sentence_to_sql_stage0_context.txt"
     args = sys.argv[1:]
     while args:

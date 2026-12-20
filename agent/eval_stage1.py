@@ -277,7 +277,7 @@ def main() -> None:
     parser.add_argument("--context1", default=str(DEFAULT_CONTEXT1),
                         help="the stage-1 prompt template")
     parser.add_argument("--url", default="http://192.168.1.57:11434", help="Ollama server URL")
-    parser.add_argument("--model", default="llama3.1:8b",
+    parser.add_argument("--model", default="llama3.1-16k:latest",
                         help="the stage-1 model. Run twice with different --out files to "
                         "compare two of them")
     parser.add_argument("--temperature", type=float, default=0.0)
