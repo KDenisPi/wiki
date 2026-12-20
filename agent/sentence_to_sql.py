@@ -74,6 +74,7 @@ from fix_sentence import fix as fix_sentence  # noqa: E402 - sibling module
 from intent_to_sql import NOTHING_TO_FILTER, Unsupported, build_sql  # noqa: E402 - sibling module
 from leader_words import fill as fill_leader_words  # noqa: E402 - sibling module
 from work_groups import fill as fill_work_groups  # noqa: E402 - sibling module
+from invented_names import fill as drop_invented_names  # noqa: E402 - sibling module
 from resolve_names import resolve as resolve_names  # noqa: E402 - sibling module
 #imported for compare_models.py and eval_stage1.py too, which take it from here
 from wiki_db import connect_db  # noqa: E402,F401 - sibling module
@@ -521,6 +522,15 @@ def stage1(args: argparse.Namespace, sentence: str) -> dict:
     intent = _extract_intent_json(run_stage(client1, "stage1", prompt1))
     logger.info("stage1 intent (extracted):\n%s", intent)
 
+    #A name with a number the sentence never states - "Symphony 5", copied
+    #from the prompt's example into "Which symphonies did Beethoven write?".
+    #First, so the fills below see the intent the sentence actually asked.
+    intent, dropped = drop_invented_names(intent, sentence)
+    for note in dropped:
+        logger.info("stage1: %s", note)
+    if dropped:
+        logger.info("stage1 intent (invented name dropped):\n%s", intent)
+
     #The leader words the composer turns into a group, and the country after
     #them, when stage 1 left either field empty - leader_words has the
     #questions it dropped them from. Before the names are resolved: it tells
@@ -540,7 +550,7 @@ def stage1(args: argparse.Namespace, sentence: str) -> dict:
         logger.info("stage1: %s", note)
     if grouped:
         logger.info("stage1 intent (work group read):\n%s", intent)
-    return {"intent": intent, "notes": list(filled) + list(grouped)}
+    return {"intent": intent, "notes": list(dropped) + list(filled) + list(grouped)}
 
 
 def resolve(args: argparse.Namespace, intent: str) -> dict:
