@@ -41,6 +41,12 @@ made" question whose intent asks for works by someone the sentence never
 mentions is put back the way it was asked: the person who created the work
 named after the verb.
 
+Stage 1 can also keep the kind and lose the creator altogether: "Show all
+violin concertos by Tchaikovsky" came back as subject "violin concerto" and
+nothing else, and the answer was every violin concerto in the extract, 127
+of them. When the intent has a subject and no name or related_entity, a
+capitalised name after "<kind> by" or before "'s <kind>" becomes the creator.
+
     python work_groups.py          # self-check, no model and no database
 """
 
@@ -134,6 +140,112 @@ def _who_made(intent: dict, sentence: str):
     return asked.group("work").strip(), mention
 
 
+#"violin concertos by Tchaikovsky", "operas composed by Mozart"
+KIND_BY = re.compile(
+    r"\b(?P<kind>[a-z][a-z-]+)\s+"
+    r"(?:(?:written|composed|painted|created|made|directed|authored|sculpted|drawn|"
+    r"recorded|produced|designed)\s+)?by\s+(?P<who>\S.*)$")
+#lowercase words inside a name - "Leonardo da Vinci", "Ludwig van Beethoven"
+NAME_PARTICLES = {"van", "von", "der", "den", "de", "da", "di", "del", "della", "du",
+                  "la", "le", "y", "bin", "ibn", "al"}
+
+
+def _name_at(text: str):
+    """The capitalised name `text` starts with - "the Beatles" included - or None."""
+    words = text.split()
+    taken = []
+    if words and words[0].lower() == "the":
+        taken.append(words.pop(0).lower())
+    for i, word in enumerate(words):
+        bare = word.rstrip("?.!,;:")
+        if re.search(r"['’]s?$", bare):
+            #"operas by Mozart's pupils" - not Mozart's own
+            return None
+        if bare and bare[0].isupper() and not bare[0].isdigit():
+            taken.append(bare)
+        elif (bare in NAME_PARTICLES and i + 1 < len(words) and taken[-1:] != ["the"]
+              and words[i + 1][:1].isupper()):
+            taken.append(bare)
+        else:
+            break
+        if bare != word:
+            break
+    names = [w for w in taken if w != "the"]
+    return " ".join(taken) if names else None
+
+
+#capitalised words that open a question, not a name - "Show Beethoven's symphonies"
+NOT_NAMES = {"show", "list", "give", "name", "tell", "find", "display", "count", "please",
+             "which", "what", "when", "who", "how", "where", "all", "are", "did", "do",
+             "does", "is", "was", "were", "and", "or", "of", "me"}
+
+
+def _names_kind(kind: str, subject, sentence: str) -> bool:
+    """`kind`, a lowercase plural in the sentence, is the subject stage 1
+    gave, or "works" and the like when it gave none."""
+    if not _is_kind(kind, sentence):
+        return False
+    if subject:
+        return subject.lower().split()[-1] == _singular(kind)
+    return kind in GENERIC_KINDS
+
+
+def _name_before(words: list, end: int):
+    """The capitalised name ending at words[end] - "Ludwig van Beethoven",
+    "the Beatles" - or None."""
+    taken = []
+    for i in range(end, -1, -1):
+        word = words[i]
+        if word[:1].isupper() and not word[:1].isdigit() and word.lower() not in NOT_NAMES:
+            taken.insert(0, word)
+        elif word in NAME_PARTICLES and taken:
+            taken.insert(0, word)
+        else:
+            if word.lower() == "the" and taken:
+                taken.insert(0, "the")
+            break
+    while taken and taken[0] in NAME_PARTICLES:
+        taken.pop(0)
+    return " ".join(taken) or None
+
+
+def _by_creator(filters: dict, sentence: str):
+    """The creator in "<kind> by <Name>" or "<Name>'s <kind>", when stage 1
+    kept the kind and lost the name: asked "Show all violin concertos by
+    Tchaikovsky" it returned subject "violin concerto" and no related_entity,
+    and the composer listed every violin concerto in the extract - as it did
+    for "Show all of Beethoven's symphonies", step 0's rewording of "Show all
+    symphonies by Beethoven". None when there is nothing to add."""
+    if filters.get("name") or filters.get("related_entity"):
+        return None
+    subject = filters.get("subject")
+    if subject is not None and not isinstance(subject, str):
+        return None
+    #"Symphonies by Beethoven": the kind may open the sentence
+    sentence = sentence[:1].lower() + sentence[1:]
+    for found in KIND_BY.finditer(sentence):
+        if _names_kind(found.group("kind"), subject, sentence):
+            who = _name_at(found.group("who"))
+            if who:
+                return who
+    words = [w.strip("?.!,;:") for w in sentence.split()]
+    for i, word in enumerate(words):
+        possessive = re.fullmatch(r"(.+?)(?:['’]s|(?<=s)['’])", word)
+        if not possessive or not word[:1].isupper():
+            continue
+        #the kind, with up to two words in front of it - "violin concertos"
+        after = words[i + 1:i + 4]
+        for k, kind in enumerate(after):
+            if not re.fullmatch(r"[a-z][a-z-]+", kind):
+                break
+            if _names_kind(kind, subject, sentence):
+                who = _name_before(words[:i] + [possessive.group(1)], i)
+                if who:
+                    return who
+                break
+    return None
+
+
 def _singular(word: str) -> str:
     if word.endswith("ies") and len(word) > 4:
         return word[:-3] + "y"
@@ -203,6 +315,11 @@ def fill(intent_text: str, sentence: str) -> tuple:
         return json.dumps(intent, indent=2, ensure_ascii=False), [
             f"stage 1 answered the question with works by {guessed!r};"
             f" asked instead who created {work!r}"]
+    creator = _by_creator(filters, sentence)
+    if creator:
+        filters["related_entity"] = {"relation": "creates", "entity_mention": creator}
+        return json.dumps(intent, indent=2, ensure_ascii=False), [
+            f"related_entity: created by {creator!r}, from \"by {creator}\""]
     if not isinstance(filters.get("name"), str):
         return intent_text, []
     related = filters.get("related_entity")
@@ -294,6 +411,34 @@ def _self_check() -> int:
         ("Mozart's operas performed in Vienna",
          intent("Mozart's operas", creator="Vienna", relation="located_in"), None),
         ("not json", "not json", None),
+        #"<kind> by <Name>" with the creator dropped
+        ("Show all violin concertos by Tchaikovsky",
+         intent(None, "violin concerto"), (None, "violin concerto", "Tchaikovsky")),
+        ("Show all symphonies by Beethoven", intent(None, "symphony"),
+         (None, "symphony", "Beethoven")),
+        ("List the paintings by Leonardo da Vinci in the Louvre", intent(None, "painting"),
+         (None, "painting", "Leonardo da Vinci")),
+        ("Which operas composed by Mozart premiered in Vienna?", intent(None, "opera"),
+         (None, "opera", "Mozart")),
+        ("Albums by the Beatles", intent(None, "album"), (None, "album", "the Beatles")),
+        ("Show me all works by Bach.", intent(None), (None, None, "Bach")),
+        ("Show all of Beethoven's symphonies", intent(None, "symphony"),
+         (None, "symphony", "Beethoven")),
+        ("List Pyotr Ilyich Tchaikovsky's violin concertos", intent(None, "violin concerto"),
+         (None, "violin concerto", "Pyotr Ilyich Tchaikovsky")),
+        ("Which of Ludwig van Beethoven's symphonies are in E-flat?", intent(None, "symphony"),
+         (None, "symphony", "Ludwig van Beethoven")),
+        ("When did Brahms' symphonies premiere?", intent(None, "symphony"),
+         (None, "symphony", "Brahms")),
+        ("Show the Beatles' albums", intent(None, "album"), (None, "album", "the Beatles")),
+        #nothing to add: a creator already, no name after "by", another kind
+        ("Show all symphonies by Beethoven", intent(None, "symphony", beethoven), None),
+        ("Show symphonies by year", intent(None, "symphony"), None),
+        ("Show all symphonies by 1800", intent(None, "symphony"), None),
+        ("Battles won by Napoleon", intent(None, "battle", target="event"), None),
+        ("Operas by Mozart's pupils", intent(None, "opera"), None),
+        ("Show Beethoven's piano sonatas", intent(None, "symphony"), None),
+        ("Which symphonies premiered at Vienna's Burgtheater?", intent(None, "symphony"), None),
     ]
     failures = 0
     #"who made X" answered by stage 1: (sentence, stage 1's intent, the work asked about)
