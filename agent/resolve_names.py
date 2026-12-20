@@ -44,6 +44,7 @@ no answer - two outcomes that were both "nothing matches" before.
 
 import json
 import logging
+import re
 
 #The private helpers are imported on purpose. The question this module asks
 #first - "is the name already spelled the way the composer will look for it?"
@@ -84,6 +85,87 @@ BY_TITLE, BY_WORD = "title", "word"
 BELIEVED, DECISIVE = 25, 20
 
 
+#A numbered name can be said two ways, and the extract has one of them. Asked
+#"When did the second world war start?", stage 1 gave the name as "second
+#world war", the extract labels the war "World War II", and the title match
+#found only what holds the words "Second World War" - a remembrance day, a
+#1918 Romanian campaign - each under 25 sitelinks, nothing to rescue it from
+#within a typo either. So an ordinal in front ("Second World War") or a
+#number behind ("World War Two", "World War 2", "WW2") is tried as a roman
+#numeral behind as well - but only taken if an item carries exactly that
+#label, is well known, and is better known than anything the name as written
+#reaches - and the name as written is not itself a well-known label
+#("Second Punic War" is how the extract spells that one).
+_ROMAN = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X",
+          "XI", "XII", "XIII", "XIV", "XV", "XVI", "XVII", "XVIII", "XIX", "XX"]
+_ORDINAL_WORDS = ("first second third fourth fifth sixth seventh eighth ninth tenth"
+                  " eleventh twelfth thirteenth fourteenth fifteenth sixteenth"
+                  " seventeenth eighteenth nineteenth twentieth").split()
+_NUMBER_WORDS = ("one two three four five six seven eight nine ten eleven twelve"
+                 " thirteen fourteen fifteen sixteen seventeen eighteen nineteen"
+                 " twenty").split()
+
+
+def _number(word: str):
+    """The value of "second", "two", "2" or "2nd", 1-20; None otherwise."""
+    word = word.lower()
+    if word in _ORDINAL_WORDS:
+        return _ORDINAL_WORDS.index(word) + 1
+    if word in _NUMBER_WORDS:
+        return _NUMBER_WORDS.index(word) + 1
+    digits = re.fullmatch(r"(\d+)(?:st|nd|rd|th)?", word)
+    if digits and 1 <= int(digits.group(1)) < len(_ROMAN):
+        return int(digits.group(1))
+    return None
+
+
+def _numbered_variants(mention: str) -> list:
+    """The mention with its number as a roman numeral after the rest:
+    "second world war" and "World War Two" -> "World War II"."""
+    name = re.sub(r"(?i)^the\s+", "", mention.strip())
+    abbreviated = re.fullmatch(r"(?i)ww\s*(\w+)", name)
+    if abbreviated:
+        name = "World War " + abbreviated.group(1)
+    words = name.split()
+    if len(words) < 2:
+        return []
+    if _number(words[0]) and not words[0][:1].isdigit():
+        rest, n = words[1:], _number(words[0])
+    elif _number(words[-1]) and words[-1].lower() not in _ORDINAL_WORDS:
+        rest, n = words[:-1], _number(words[-1])
+    else:
+        return []
+    variant = " ".join(rest + [_ROMAN[n]])
+    return [] if variant.lower() == mention.lower() else [variant]
+
+
+def _exactly(con, name: str) -> tuple:
+    """(label, sitelinks) of the best known item labelled exactly `name`."""
+    return _best(con, f"(lower(i.\"label\") = {_quote(name.lower())}"
+                      f" OR lower(i.label_ru) = {_quote(name.lower())})")
+
+
+def _quote(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+def _renumbered(con, mention: str, known: int):
+    """The extract's label for a numbered name said the other way round, when
+    it is far better known than what the mention as written reaches."""
+    variants = _numbered_variants(mention)
+    if not variants:
+        return None
+    #"Second Punic War" is the extract's own label for that war - believed
+    _, as_written = _exactly(con, re.sub(r"(?i)^the\s+", "", mention.strip()))
+    if as_written >= BELIEVED:
+        return None
+    for variant in variants:
+        label, variant_known = _exactly(con, variant)
+        if label and variant_known >= BELIEVED and variant_known > known:
+            return label
+    return None
+
+
 def _spelled(mention: str, how: str) -> str:
     """The composer's own test for "this name is in the extract as written"."""
     if how == BY_TITLE:
@@ -120,6 +202,9 @@ def _resolve_one(con, mention: str, how: str):
     known" have to mean, and why they have to mean something.
     """
     spelled, known = _best(con, _spelled(mention, how))
+    renumbered = _renumbered(con, mention, known)
+    if renumbered:
+        return renumbered, f"read {mention!r} as {renumbered!r}"
     if known >= BELIEVED:
         return mention, None
 
@@ -271,6 +356,16 @@ def _self_check(db_path: str) -> int:
          intent(compare_entities={"entities": ["Beethowen", "Mahler"],
                                   "aspect": "age", "relation": "more"}),
          "Mahler", ("filters", "compare_entities", "entities", 1)),
+        ("an ordinal in front is read as the extract's roman numeral",
+         intent(name="second world war"), "World War II", ("filters", "name")),
+        ("and so is a number behind",
+         intent(name="World War Two"), "World War II", ("filters", "name")),
+        ("and an abbreviation",
+         intent(name="WW1"), "World War I", ("filters", "name")),
+        ("and the article does not get in the way",
+         intent(name="the First World War"), "World War I", ("filters", "name")),
+        ("a numbered name the extract has as written is kept",
+         intent(name="Second Punic War"), "Second Punic War", ("filters", "name")),
         ("a work title keeps its wildcards",
          intent(name="Symphony 5"), "Symphony 5", ("filters", "name")),
         ("a name nobody carries is reported, not invented",

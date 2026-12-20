@@ -1289,6 +1289,8 @@ def build_sql(intent: dict, limit: int = 200) -> str:
     #and the leader group, whose offices are held to that window too
     leader_group = False
 
+    #keeps an exact title over titles that only contain it - see below
+    qualify = None
     if filters.get("name"):
         #"When was the Mona Lisa painted?" came back named "the Mona Lisa",
         #and no label holds "the" in front of it. The article comes off as it
@@ -1297,6 +1299,15 @@ def build_sql(intent: dict, limit: int = 200) -> str:
         name = re.sub(r"(?i)^(the|a|an)\s+", "", str(filters["name"]).strip()) or filters["name"]
         where.append(f"({_title_match(I_LABEL, name)}"
                      f" OR {_title_match('i.label_ru', name)})")
+        #A name picks one entity out, and the words of a famous one are in
+        #many titles: "World War II" matched 165 events - "Allies of World
+        #War II", "Bombing of Hamburg in World War II" - and "When did World
+        #War II start?" listed them all. When an item carries the name as its
+        #whole label, only such items are the answer; the wildcards stay for
+        #a name no label holds whole ("Symphony 5", stored "Symphony No. 5").
+        exact = (f"(lower(regexp_replace({I_LABEL}, '(?i)^(the|a|an)\\s+', ''))"
+                 f" = {_lit(name.lower())} OR lower(i.label_ru) = {_lit(name.lower())})")
+        qualify = f"{exact} OR NOT bool_or({exact}) OVER ()"
 
     if filters.get("occupation"):
         #an occupation is a value in the P106 vocabulary, never a word in the
@@ -1523,6 +1534,7 @@ def build_sql(intent: dict, limit: int = 200) -> str:
         sql += "WITH " + ",\n".join(ctes) + "\n"
     sql += ("SELECT " + ",\n       ".join(select)
             + "\nFROM items i\nWHERE " + "\n  AND ".join(where)
+            + (f"\nQUALIFY {qualify}" if qualify else "")
             + f"\nORDER BY {order}\nLIMIT {int(limit)};")
 
     if dropped:
