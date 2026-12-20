@@ -75,6 +75,7 @@ from intent_to_sql import NOTHING_TO_FILTER, Unsupported, build_sql  # noqa: E40
 from leader_words import fill as fill_leader_words  # noqa: E402 - sibling module
 from work_groups import fill as fill_work_groups  # noqa: E402 - sibling module
 from invented_names import fill as drop_invented_names  # noqa: E402 - sibling module
+from lost_names import fill as restore_lost_names  # noqa: E402 - sibling module
 from resolve_names import resolve as resolve_names  # noqa: E402 - sibling module
 #imported for compare_models.py and eval_stage1.py too, which take it from here
 from wiki_db import connect_db  # noqa: E402,F401 - sibling module
@@ -550,7 +551,18 @@ def stage1(args: argparse.Namespace, sentence: str) -> dict:
         logger.info("stage1: %s", note)
     if grouped:
         logger.info("stage1 intent (work group read):\n%s", intent)
-    return {"intent": intent, "notes": list(dropped) + list(filled) + list(grouped)}
+
+    #"When was the Second Punic War?" read as subject "war" with no name:
+    #lost_names has the questions it cut down. Last, so that the names the
+    #fills above placed elsewhere - a creator, a country - are not taken
+    #back for a title.
+    intent, restored = restore_lost_names(intent, sentence)
+    for note in restored:
+        logger.info("stage1: %s", note)
+    if restored:
+        logger.info("stage1 intent (lost name put back):\n%s", intent)
+    return {"intent": intent,
+            "notes": list(dropped) + list(filled) + list(grouped) + list(restored)}
 
 
 def resolve(args: argparse.Namespace, intent: str) -> dict:
