@@ -114,14 +114,24 @@ step "fetch $SRC"
 # A database still being written has a .wal beside it; copying it mid-write
 # gives a file that may not open, or opens without the last tables. The
 # loader closes the database when it is done, which removes the .wal.
+RSYNC_SSH=()
 case "$SRC" in
     *:*)
         host=${SRC%%:*}
         path=${SRC#*:}
-        ssh "$host" "test -f '$path'" || die "no file $path on $host (or no ssh access)"
-        ssh "$host" "test ! -e '$path.wal'" \
+        # One connection for the checks and the copy: without a key, ssh
+        # asks for the password once, not once per command.
+        ctl_dir=$(mktemp -d)
+        ctl="$ctl_dir/ssh"
+        trap 'ssh -o ControlPath="$ctl" -O exit "$host" 2>/dev/null; rm -rf "$ctl_dir"' EXIT
+        ssh -o ControlMaster=yes -o ControlPath="$ctl" -o ControlPersist=yes -fN "$host" \
+            || die "cannot connect to $host"
+        rssh() { ssh -o ControlPath="$ctl" "$host" "$@"; }
+        RSYNC_SSH=(-e "ssh -o ControlPath=$ctl")
+        rssh "test -f '$path'" || die "no file $path on $host"
+        rssh "test ! -e '$path.wal'" \
             || die "$path.wal exists on $host - the database is still being written"
-        size=$(ssh "$host" "stat -c %s '$path'") || die "cannot read the size of $path on $host"
+        size=$(rssh "stat -c %s '$path'") || die "cannot read the size of $path on $host"
         ;;
     *)
         [ -f "$SRC" ] || die "no file $SRC"
@@ -136,7 +146,7 @@ free=$(df -B1 --output=avail "$LIVE_DIR" | tail -1 | tr -dc '0-9')
 [ "$free" -gt $((size + size / 10)) ] \
     || die "not enough space in $LIVE_DIR: $(numfmt --to=iec "$free") free, $(numfmt --to=iec "$size") needed"
 
-rsync -a --partial --info=progress2 "$SRC" "$INCOMING" || die "rsync stopped - run again to resume"
+rsync -a --partial --info=progress2 "${RSYNC_SSH[@]}" "$SRC" "$INCOMING" || die "rsync stopped - run again to resume"
 [ "$(stat -c %s "$INCOMING")" -eq "$size" ] || die "the copy is $(stat -c %s "$INCOMING") bytes, the source $size"
 echo "  copied to $INCOMING"
 
