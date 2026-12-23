@@ -1318,9 +1318,21 @@ def build_sql(intent: dict, limit: int = 200, aliases: bool = False) -> str:
         #whole label, only such items are the answer; the wildcards stay for
         #a name no label holds whole ("Symphony 5", stored "Symphony No. 5").
         exact = (f"(lower(regexp_replace({I_LABEL}, '(?i)^(the|a|an)\\s+', ''))"
-                 f" = {_lit(name.lower())} OR lower(i.label_ru) = {_lit(name.lower())}"
-                 + (f" OR {aliased}" if aliased else "") + ")")
+                 f" = {_lit(name.lower())} OR lower(i.label_ru) = {_lit(name.lower())})")
         qualify = f"{exact} OR NOT bool_or({exact}) OVER ()"
+        #A name the item goes by counts as whole too, but not as much as a
+        #label: the Lancastrian War goes by "Hundred Years' War" and Isaac
+        #Newton's father by "Isaac Newton", and the labelled item is the one
+        #meant. Unless the item going by it is the better known: an album is
+        #labelled "Eroica" (2 sitelinks), the symphony only goes by it. The
+        #same test resolve_names makes before it keeps a name as written.
+        #With no label the name whole, "Beethoven" is Ludwig's alias alone.
+        if aliased:
+            known = "coalesce((SELECT sitelinks FROM sites s WHERE s.qid = i.qid), 0)"
+            qualify = (f"{exact}"
+                       f" OR ({aliased} AND {known} > coalesce(max(CASE WHEN {exact}"
+                       f" THEN {known} END) OVER (), -1))"
+                       f" OR NOT bool_or({exact} OR {aliased}) OVER ()")
 
     if filters.get("occupation"):
         #an occupation is a value in the P106 vocabulary, never a word in the
@@ -1698,6 +1710,24 @@ def _self_check(db_path: str) -> int:
                                   "aspect": "time", "relation": "overlap"}),
          "-Baltasar von Campenhausen"),
     ]
+    #run on a database with the aliases table (run8 on), and only there
+    alias_cases = [
+        ("a label beats an alias of the same name",
+         intent("event", answer="time", name="Hundred Years' War"), "-Lancastrian War"),
+        ("the father goes by his son's name, the son is labelled with it",
+         intent("person", answer="time", name="Isaac Newton"), "-Isaac Newton Sr."),
+        ("an alias when no label is the name",
+         intent("person", answer="time", name="Beethoven"), "Ludwig van Beethoven"),
+        ("and only it",
+         intent("person", answer="time", name="Beethoven"), "-Johann van Beethoven"),
+        ("a work found by the name it goes by",
+         intent("work", answer="time", name="the Eroica", domain="music"), "Symphony No. 3"),
+    ]
+
+    #asked before the connection below: DuckDB will not open the same file
+    #twice in one process with different settings, and has_table opens its own
+    from wiki_db import has_table
+    with_aliases = has_table(db_path, "aliases")
 
     try:
         import duckdb
@@ -1706,8 +1736,14 @@ def _self_check(db_path: str) -> int:
         print(f"no database ({e}) - checking SQL generation only\n")
         con = None
 
+    runs = [(case, False) for case in cases]
+    if con is not None and with_aliases:
+        runs += [(case, True) for case in alias_cases]
+    else:
+        print(f"no aliases table - skipping {len(alias_cases)} alias check(s)\n")
+
     failures = 0
-    for title, value, *expect in cases:
+    for (title, value, *expect), aliases in runs:
         #a case may name someone who has to be in the answer, or - written
         #"-Name" - someone who must not be. Both run wide enough to see the
         #whole answer; the rest just have to build and execute.
@@ -1716,7 +1752,7 @@ def _self_check(db_path: str) -> int:
         if unwanted:
             want = None
         try:
-            sql = build_sql(value, limit=1000 if want or unwanted else 5)
+            sql = build_sql(value, limit=1000 if want or unwanted else 5, aliases=aliases)
         except Unsupported as e:
             print(f"FAIL {title}: unsupported ({e})")
             failures += 1
